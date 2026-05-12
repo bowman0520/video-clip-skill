@@ -246,21 +246,74 @@ def detect_intro_black(video_path: str, ffmpeg_path: str) -> float | None:
     return longest_end + 0.1  # 安全偏移
 
 
-def compute_blur_fill_filter(src_w: int, src_h: int, out_w: int, out_h: int) -> str:
+def detect_black_bars(video_path: str, ffmpeg_path: str, src_w: int, src_h: int) -> tuple[int, int, int, int] | None:
+    """检测视频上下左右的黑边，返回 (crop_w, crop_h, crop_x, crop_y) 或 None。
+
+    使用 FFmpeg cropdetect 滤镜扫描前 10 秒，取众数作为裁剪参数。
+    只有当裁剪区域明显小于源视频时才认为有黑边。
+    """
+    cmd = [
+        ffmpeg_path,
+        "-ss", "0",
+        "-t", "10",
+        "-i", video_path,
+        "-vf", "cropdetect=limit=24:round=2:reset=0",
+        "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=30,
+            encoding="utf-8", errors="replace"
+        )
+    except subprocess.TimeoutExpired:
+        return None
+
+    # 收集所有 crop 值
+    crops = []
+    for line in result.stderr.splitlines():
+        m = re.search(r"crop=(\d+):(\d+):(\d+):(\d+)", line)
+        if m:
+            crops.append((int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+
+    if not crops:
+        return None
+
+    # 取众数
+    from collections import Counter
+    counter = Counter(crops)
+    crop_w, crop_h, crop_x, crop_y = counter.most_common(1)[0][0]
+
+    # 裁剪区域和源视频差距小于 4px 视为无黑边（避免误判）
+    if abs(crop_w - src_w) < 4 and abs(crop_h - src_h) < 4:
+        return None
+
+    return crop_w, crop_h, crop_x, crop_y
+
+
+def compute_blur_fill_filter(src_w: int, src_h: int, out_w: int, out_h: int,
+                            crop_w: int = None, crop_h: int = None,
+                            crop_x: int = None, crop_y: int = None) -> str:
     """构建模糊背景填充 filter 链，返回完整 -vf 字符串。
 
+    如果提供 crop 参数，先裁剪黑边再做模糊填充。
     背景层：原视频放大覆盖目标尺寸 → 居中裁切 → boxblur
     前景层：原视频按比例缩放至完整适应目标 → 居中叠加
     """
+    # 先裁黑边
+    prefix = ""
+    if crop_w is not None:
+        prefix = f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y},"
+
     return (
-        f"[0:v]split=2[bg][fg];"
+        f"[0:v]{prefix}split=2[bg][fg];"
         f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
         f"crop={out_w}:{out_h},"
         f"boxblur=20:2[blurred_bg];"
         f"[fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,"
         f"setsar=1[foreground];"
         f"[blurred_bg][foreground]overlay=(W-w)/2:(H-h)/2,"
-        f"format=yuv420p"
+        f"format=yuv420p,"
+        f"setsar=1:1"
     )
 
 
@@ -416,14 +469,27 @@ def main():
         print(f"警告: 裁剪时长 {clip_duration:.0f} 秒超过默认上限 {DEFAULT_MAX_DURATION} 秒，自动截断至 {DEFAULT_MAX_DURATION} 秒")
         clip_duration = DEFAULT_MAX_DURATION
 
-    # --- 构建模糊背景填充 filter ---
-    vf_filter = compute_blur_fill_filter(info["width"], info["height"], out_w, out_h)
+    # --- 黑边检测 ---
+    print("  检测视频黑边...")
+    black_bars = detect_black_bars(input_path, ffmpeg_path, info["width"], info["height"])
+    crop_params = {}
+    effective_w, effective_h = info["width"], info["height"]
+    if black_bars is not None:
+        crop_w, crop_h, crop_x, crop_y = black_bars
+        crop_params = {"crop_w": crop_w, "crop_h": crop_h, "crop_x": crop_x, "crop_y": crop_y}
+        effective_w, effective_h = crop_w, crop_h
+        print(f"  检测到黑边，自动裁剪: {info['width']}x{info['height']} -> {crop_w}x{crop_h} (偏移 {crop_x},{crop_y})")
+    else:
+        print("  未检测到黑边")
 
-    src_ratio = info["width"] / info["height"]
+    # --- 构建模糊背景填充 filter ---
+    vf_filter = compute_blur_fill_filter(effective_w, effective_h, out_w, out_h, **crop_params)
+
+    src_ratio = effective_w / effective_h
     if src_ratio > 1:
-        print(f"  处理策略: 模糊背景填充（源 {info['width']}x{info['height']} 宽于 1:1，左右填充模糊背景）")
+        print(f"  处理策略: 模糊背景填充（源 {effective_w}x{effective_h} 宽于 1:1，左右填充模糊背景）")
     elif src_ratio < 1:
-        print(f"  处理策略: 模糊背景填充（源 {info['width']}x{info['height']} 高于 1:1，上下填充模糊背景）")
+        print(f"  处理策略: 模糊背景填充（源 {effective_w}x{effective_h} 高于 1:1，上下填充模糊背景）")
     else:
         print(f"  处理策略: 源已是 1:1，直接缩放")
 
