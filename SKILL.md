@@ -1,43 +1,91 @@
 ---
 name: video-clip
-description: 本地视频裁剪工具，将视频转为 1:1 正方形、指定正方形分辨率（默认 1080x1080）、指定时长片段（默认最长 5 分钟）。采用模糊背景填充，完整保留主体画面，自动跳过开头黑屏，无黑边。支持 MP4/MOV/AVI/MKV/WEBM 等格式。当用户要求裁剪视频、剪辑视频、视频截取、视频转正方形、视频裁切、视频去黑边、cut video、clip video 时触发。
+description: 本地视频裁剪工具，支持自定义宽高比（如 16:9、9:16、4:3，默认 1:1）、指定分辨率、指定时长片段（默认最长 5 分钟）。采用模糊背景填充，完整保留主体画面，自动跳过开头黑屏，无黑边。支持 MP4/MOV/AVI/MKV/WEBM 等格式。当用户要求裁剪视频、剪辑视频、视频截取、视频转正方形、视频转横屏、视频转竖屏、视频裁切、视频去黑边、cut video、clip video 时触发。
 ---
 
 # 视频裁剪工具
+
+## 核心原则
+
+- 默认全自动，不询问用户比例/尺寸/时间，直接用默认值执行。
+- 用户只说"裁剪视频"时，使用默认 1:1 比例、1080x1080，不反问。
+- 用户用中文描述意图时，AI 自动映射为 --ratio 或 --size 参数，不反问。
+- 不要修改脚本的默认参数值（如模糊强度、编码 preset 等）来"优化"效果。
+- ffmpeg 未安装时，自动执行安装命令，不直接报错停止。
+- 处理完成后只报告输出路径和关键参数，不读取视频或截图到聊天窗口。
+- 除非用户明确指定输出路径，否则不要传 `--output` 参数，让脚本默认输出到原视频同目录（`<原文件名>_clipped.mp4`）。
+
+## 用户默认使用方式
+
+当用户提供视频文件路径时，按一体化流程执行，不要求用户手动拼参数。
+
+Codex / Claude Code 负责：
+
+1. 解析用户输入的视频路径，必要时规范化（MSYS/Git Bash → Windows）。
+2. 根据用户描述映射参数：
+   - "裁剪/剪辑/截取" → 默认 `--ratio 1:1`
+   - "转竖屏/9:16/竖版" → `--ratio 9:16`
+   - "转横屏/16:9/横版" → `--ratio 16:9`
+   - "转4:3" → `--ratio 4:3`
+   - "正方形" → `--ratio 1:1`
+   - 用户指定具体尺寸 → `--size WxH`
+   - 用户指定时间范围 → `--start` / `--end`
+   - 多个意图组合时，合并参数（如"竖屏 前一分钟" → `--ratio 9:16 --start 0 --end 60`）
+3. 检查 ffmpeg 是否可用，不可用时自动安装。
+4. 运行 `scripts/clip.py`，传入映射后的参数。
+5. 报告输出路径、尺寸、比例、时长。
+
+## 内部工作流
+
+1. 规范化输入路径（MSYS `/c/xxx` → Windows `C:/xxx`，中文路径兼容）。
+2. 检查 ffmpeg 可用性。
+3. 运行 `scripts/clip.py --input <视频路径> [--ratio W:H] [--size WxH] [--start ...] [--end ...]`。
+4. 脚本自动执行：探测视频 → 检测开头黑屏 → 检测黑边 → 模糊背景填充 → 输出 MP4。
+5. 报告结果。
+
+## Codex / Claude Code 编排方式
+
+正常情况下，用户不需要直接运行下面命令。Codex 或 Claude Code 使用这些命令作为内部步骤。
+
+根据当前运行环境选择 Skill 目录：
+
+```powershell
+# Codex
+$skill = "$env:USERPROFILE\.codex\skills\video-clip"
+
+# Claude Code
+$skill = "$env:USERPROFILE\.claude\skills\video-clip"
+```
+
+```powershell
+# 默认裁剪（1:1 正方形）
+python "$skill\scripts\clip.py" --input "<视频路径>"
+
+# 竖屏
+python "$skill\scripts\clip.py" --input "<视频路径>" --ratio 9:16
+
+# 横屏
+python "$skill\scripts\clip.py" --input "<视频路径>" --ratio 16:9
+
+# 指定尺寸
+python "$skill\scripts\clip.py" --input "<视频路径>" --size 1920x1080
+
+# 指定时间范围
+python "$skill\scripts\clip.py" --input "<视频路径>" --start 0:30 --end 3:30
+
+# 组合参数
+python "$skill\scripts\clip.py" --input "<视频路径>" --ratio 9:16 --start 0 --end 60
+```
 
 ## 默认输出
 
 | 项目 | 默认值 | 说明 |
 |------|--------|------|
-| 宽高比 | 1:1（固定） | V1 只支持正方形，不提供 --ratio 参数 |
-| 分辨率 | 1080x1080 | 可通过 --size 指定其他正方形尺寸（如 720x720） |
+| 宽高比 | 1:1（默认） | 可通过 --ratio 指定任意比例（如 16:9、9:16、4:3） |
+| 分辨率 | 1080x1080 | 按 --ratio 自动计算，也可通过 --size 指定任意尺寸 |
 | 最长时长 | 300 秒（5 分钟） | 超出自动截断，不可配置 |
 | 处理策略 | 模糊背景填充 | 原视频完整居中，模糊放大背景填充，不裁切主体 |
 | 开头黑屏 | 自动跳过 | 默认开启，检测开头连续黑屏并自动调整起始时间 |
-
-## 使用方式
-
-运行 `scripts/clip.py`，传入 `--input` 和可选参数。
-
-```bash
-# 基本用法（全部默认值）
-python scripts/clip.py --input video.mp4
-
-# 指定时间范围
-python scripts/clip.py --input video.mp4 --start 0:30 --end 3:30
-
-# 指定正方形尺寸
-python scripts/clip.py --input video.mp4 --size 720x720
-
-# 自定义输出路径
-python scripts/clip.py --input video.mp4 --output D:/output/result.mp4
-
-# 手动指定 FFmpeg 路径
-python scripts/clip.py --input video.mp4 --ffmpeg-path "C:/ffmpeg/bin/ffmpeg.exe"
-
-# 试运行（只打印命令，不执行）
-python scripts/clip.py --input video.mp4 --dry-run
-```
 
 ## 参数说明
 
@@ -45,11 +93,22 @@ python scripts/clip.py --input video.mp4 --dry-run
 |------|------|--------|------|
 | 输入路径 | `--input` / `-i` | （必填） | 视频文件路径 |
 | 输出路径 | `--output` / `-o` | 同目录 `_clipped.mp4` | 输出文件 |
+| 宽高比 | `--ratio` | 1:1 | 格式 W:H，如 16:9、9:16、4:3 |
+| 输出尺寸 | `--size` | 按 --ratio 计算 | 格式 WxH，指定后忽略 --ratio |
 | 开始时间 | `--start` / `-s` | 0 | 支持 HH:MM:SS / MM:SS / 秒数 |
 | 结束时间 | `--end` / `-e` | 视频末尾 | 同上，受最长时长限制 |
-| 输出尺寸 | `--size` | 1080x1080 | 格式 WxH，V1 要求 W=H |
 | FFmpeg 路径 | `--ffmpeg-path` | 自动检测 | 手动指定 ffmpeg 可执行文件 |
 | 试运行 | `--dry-run` | false | 只打印 FFmpeg 命令不执行 |
+
+## 尺寸计算规则
+
+- **仅指定 --ratio**：以 1080 为短边基准，自动计算输出尺寸
+  - `--ratio 16:9` → 1920x1080
+  - `--ratio 9:16` → 1080x1920
+  - `--ratio 4:3` → 1440x1080
+  - `--ratio 1:1` → 1080x1080
+- **指定 --size**：直接使用指定尺寸，忽略 --ratio
+- **都不指定**：默认 1:1，1080x1080
 
 ## 处理策略
 
@@ -57,9 +116,9 @@ python scripts/clip.py --input video.mp4 --dry-run
 
 - **背景层**：原视频放大至覆盖目标尺寸 → 居中裁切 → boxblur 模糊
 - **前景层**：原视频按比例缩放至完整适应目标尺寸 → 居中叠加
-- 源比 1:1 宽（如 16:9）→ 左右填充模糊背景，前景完整显示
-- 源比 1:1 高（如 9:16）→ 上下填充模糊背景，前景完整显示
-- 源已是 1:1 → 直接缩放
+- 源比目标宽（如 16:9 → 1:1）→ 左右填充模糊背景，前景完整显示
+- 源比目标高（如 9:16 → 16:9）→ 上下填充模糊背景，前景完整显示
+- 源与目标比例一致 → 直接缩放
 - **不裁切主体、不产生黑边**
 
 ## 开头黑屏检测
@@ -81,19 +140,27 @@ python scripts/clip.py --input video.mp4 --dry-run
 
 ## 输出规则
 
-- 输出目录：与输入文件同目录（除非指定 `--output`）
+- 输出目录：与输入文件同目录，不要自行指定 --output 把文件放到其他位置（除非用户明确要求）
 - 文件名：`<原文件名>_clipped.mp4`
 - 格式：始终输出 MP4（H.264 + AAC）
 - 像素格式：yuv420p（最大兼容性）
+- 报告时只输出路径、尺寸、比例、时长，不要使用 Read 工具读取视频，不要截图或预览视频内容。
+
+## 失败规则
+
+- ffmpeg 未找到：自动执行 `winget install Gyan.FFmpeg`，安装后重试。
+- ffprobe 超时：报告文件可能损坏，不自行跳过。
+- FFmpeg 执行失败：完整输出 stderr，不自行修改脚本参数重试。
+- 不支持的视频格式：报告不支持，不尝试强制转换。
 
 ## 依赖
 
 需要 FFmpeg（含 ffprobe）。脚本自动检测 PATH 及常见安装路径。
 
-未安装时，Claude 应执行以下安装步骤：
+未安装时，Codex / Claude Code 应自动执行以下安装：
 
 ```bash
-# 方法1: winget
+# 方法1: winget（优先）
 winget install Gyan.FFmpeg
 
 # 方法2: 手动下载
@@ -107,6 +174,5 @@ winget install Gyan.FFmpeg
 
 - Windows 中文路径已做兼容处理
 - 支持 MSYS/Git Bash 风格路径（如 `/c/Users/...`）
-- V1 不自动检测源视频自带黑边（如 4:3 视频的上下黑条），仅自动跳过开头连续黑屏
-- V1 不支持自定义宽高比（`--ratio`），固定 1:1
-- V1 不支持交互模式或管道模式，仅 CLI
+- 不自动检测源视频自带黑边（如 4:3 视频的上下黑条），仅自动跳过开头连续黑屏
+- 不支持交互模式或管道模式，仅 CLI
