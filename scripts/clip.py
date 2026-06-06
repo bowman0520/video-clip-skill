@@ -217,7 +217,7 @@ def detect_intro_black(video_path: str, ffmpeg_path: str) -> float | None:
         "-ss", "0",
         "-t", "10",
         "-i", video_path,
-        "-vf", "blackdetect=d=0.5:pic_th=0.98",
+        "-vf", "blackdetect=d=0.04:pic_th=0.80",
         "-f", "null", "-",
     ]
     try:
